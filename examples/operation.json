@@ -1,0 +1,12 @@
+{
+  "command": "complete_handover",
+  "payload": {
+    "claim_id": "RK-132",
+    "bulletin_revision": 1,
+    "claim_revision": 1,
+    "minute": 540,
+    "desk": "N-03",
+    "desk_note": "Desk verified bag in person"
+  },
+  "expected_generation": 1
+}
