@@ -1,10 +1,11 @@
 from app.domain.contracts import DEMOS
-from app.domain.engine import evaluate
+from app.domain.engine import evaluate, prepare_query, run_search
 from app.errors import BusinessError, Missing
-from app.jsoncodec import dump, object_value
+from app.index_cache import search_generation
+from app.jsoncodec import dump, load, object_value
 from app.policies import get
-from app.postings import lookup
-from app.releases import active, checked_snapshot
+from app.postings import candidate_ids, document_bodies
+from app.releases import active
 
 
 def context_for(actor, current, query):
@@ -31,18 +32,40 @@ def execute(query, rows, policy, context):
     return result
 
 
-def live_search(db, query, actor):
+def _validate_result(result):
+    items = result.get("items")
+    if not isinstance(items, list) or any(not isinstance(item, dict) or
+         not isinstance(item.get("id"), str) or not item["id"] for item in items):
+        raise BusinessError("Invalid item list returned by search")
+    dump(result)
+
+
+def live_search(db, query, actor, cache=None):
     query = object_value(query, "query")
+    if sum(len(str(key)) for key in query) > 1500 or len(dump(query).encode("utf-8")) > 16000:
+        raise BusinessError("Query exceeds its size limit")
     current = active(db)
     if current is None:
         raise Missing("Publish a catalog before searching")
-    rows = checked_snapshot(db, current)
     policy = get(db, current["revision"])
-    context = context_for(actor, current, query)
-    label = query.get("text", "") or ""
-    if isinstance(label, str):
-        context["lexical_ids"] = lookup(db, current["generation"], label)
-    result = execute(query, [body for _, _, body in rows], policy, context)
+    try:
+        # Pin one immutable generation for the whole request: the read
+        # transaction's snapshot, the compiled index and the postings terms
+        # all belong to ``current``, so a concurrent publish can never mix two
+        # clue versions into one response.
+        spec = prepare_query(query, policy)
+        if not spec.weights and spec.station is None and spec.category is None:
+            result = run_search(spec, [], policy)
+        elif cache is not None:
+            index = cache.get(db, current["generation"], policy)
+            result = search_generation(index, spec, policy)
+        else:
+            document_ids = candidate_ids(db, current["generation"], list(spec.weights))
+            records = [load(body) for body in document_bodies(db, current["generation"], document_ids)]
+            result = run_search(spec, records, policy)
+        _validate_result(result)
+    except (ValueError, TypeError, KeyError, OverflowError) as error:
+        raise BusinessError(str(error)[:300]) from error
     return {**result, "generation": current["generation"], "revision": current["revision"],
             "snapshot": current["checksum"]}
 

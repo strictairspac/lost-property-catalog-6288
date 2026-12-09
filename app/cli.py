@@ -51,6 +51,21 @@ def command_handler(args, service, actor):
         return {"events": service.events(actor, args.after)}
     if command == "measurements":
         return service.measurements(actor, args.generation)
+    if command == "scale":
+        from app.domain.scale_data import (BAG_CATEGORY_QUERY, SENTENCE_QUERY,
+                                            TARGET_ID, UMBRELLA_CATEGORY_QUERY,
+                                            load_scale_catalog, SCALE_VIEWER)
+        report = load_scale_catalog(service, count=args.records, seed=args.seed_value)
+        checks = {}
+        for name, query in (("sentence", SENTENCE_QUERY), ("bag", BAG_CATEGORY_QUERY),
+                            ("umbrella", UMBRELLA_CATEGORY_QUERY)):
+            result = service.search(SCALE_VIEWER, query)
+            ids = [item["id"] for item in result["items"]]
+            checks[name] = {"generation": result["generation"], "ids": ids,
+                            "target_rank": (ids.index(TARGET_ID) + 1
+                                            if TARGET_ID in ids else None),
+                            "categories": sorted({item["category"] for item in result["items"]})}
+        return {**report, "checks": checks}
     body = input_file(args.input)
     if command == "search":
         return service.search(actor, body, args.observe)

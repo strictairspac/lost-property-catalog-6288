@@ -3,6 +3,7 @@ from app.access import Actor
 from app.db import Store
 from app.domain.contracts import COMMANDS, DEMOS, OTHER_POLICY, POLICY, PROFILE, RECORDS
 from app.errors import BusinessError
+from app.index_cache import GenerationCache
 from app.jsoncodec import integer, object_value
 import platform
 from app.mutations import operate
@@ -13,6 +14,7 @@ class CatalogService:
     def __init__(self, database):
         self.store = Store(database)
         self.store.initialize()
+        self.index_cache = GenerationCache()
 
     def seed(self):
         with self.store.transaction(write=True) as db:
@@ -46,7 +48,7 @@ class CatalogService:
         if type(observe) is not bool:
             raise BusinessError("observe must be boolean")
         with self.store.transaction(write=observe) as db:
-            result = live_search(db, query, actor)
+            result = live_search(db, query, actor, self.index_cache)
             if observe:
                 result["impression_id"] = feedback.expose(db, actor.name, result["generation"], result)
             return result
@@ -103,7 +105,27 @@ class CatalogService:
                 journal.append(db, actor.name, action, current["generation"] if current else None,
                                {"result": {name: item for name, item in output.items() if name != "response"}})
                 return output
-            return journal.once(db, actor.name, key, action, body, apply)
+            output = journal.once(db, actor.name, key, action, body, apply)
+            self._warm_index(db, output)
+            return output
+
+    def _warm_index(self, db, output):
+        """Precompile the new generation so the first search after a publish is warm.
+
+        Best effort: warming only populates a cache; a failure here must never
+        roll back the mutation that just succeeded.
+        """
+        if not isinstance(output, dict):
+            return
+        generation = output.get("generation")
+        revision = output.get("revision")
+        if type(generation) is not int or type(revision) is not int:
+            return
+        try:
+            policy = policies.get(db, revision)
+            self.index_cache.get(db, generation, policy)
+        except Exception:  # noqa: BLE001 - lazy search path remains available
+            pass
 
     def demo(self):
         self.seed()

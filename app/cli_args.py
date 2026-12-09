@@ -40,4 +40,7 @@ def parser():
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", default=8000, type=int)
     serve.add_argument("--seed", action="store_true")
+    scale = commands.add_parser("scale", help="Load the deterministic 20,000-bulletin scale fixture")
+    scale.add_argument("--records", type=int, default=20000)
+    scale.add_argument("--seed-value", type=int, default=20261209)
     return root

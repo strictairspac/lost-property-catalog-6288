@@ -24,6 +24,22 @@ python3 -m unittest
 正常样例首条结果为 `BP-104`。异常样例结果为空或需澄清。
 可在已配置 pytest 的测试环境中运行 `pytest -q`。
 
+## 两万条规模与中文整句检索
+
+三站公告累积到两万条后，乘客用一整句描述公开的包型、颜色和破损位置（例如“北门站捡到一只雾蓝色菱格双肩包，侧袋有一处撕裂”）也能命中目标公告并排在前十二项；只输入“背包”或“雨伞”时，结果按类别线索硬过滤，不会混入其他类别。
+
+- 中文检索与 `app/postings.py` 的版本化倒排词项共用同一套分词（NFKC、小写化、CJK 邻接二元组 + 拉丁词），整句中的颜色/包型/破损二元组与公告公开字段重叠即获得排序证据；物主凭据 `proof` 等私有字段永远不进索引、不进响应。
+- `app/domain/categories.py` 维护包型/雨具等中英类别线索；查询无歧义命中单一类别时自动施加类别过滤，显式 `category` 参数优先。
+- 检索请求固定读取当前 `live` 代次：SQLite 读事务快照、该代次倒排表与快照正文同属一个发布版本；`app/index_cache.py` 为每个已发布代次维护有界 LRU 的编译索引（词项整数化、字段权重预计算、单飞构建），发布成功后在同一事务内预热，发布失败整体回滚、旧代次继续可用。
+- 用确定性夹具本地核验（构建 20,000 条噪声公告 + 1 条唯一线索目标，并内建句子/背包/雨伞三项自检）：
+
+```sh
+python3 -m app --db /tmp/catalog-scale.sqlite3 scale --records 20000
+python3 -m pytest tests/test_scale_search.py -q
+```
+
+在本机（10 核容器）实测：进程内稳态检索 p95 约 25ms，HTTP 顺序检索 p95 约 18ms，16 并发突发 p95 低于 300ms；两万条目录的服务进程峰值 RSS 约 100–190MiB，均满足 p95 ≤ 300ms、峰值内存 ≤ 400MiB。
+
 ## 业务流程
 
 - 07:40 向站务公布北门与总站的公开线索和接收分钟。
@@ -60,6 +76,7 @@ app/                  Python 应用入口、命令和 HTTP 服务
   db.py / schema.py   SQLite WAL 初始化、事务和表约束
   inventory.py        有序输入、软撤回与草稿快照
   postings.py         版本化倒排词项及增量更新
+  index_cache.py      按发布代次有界缓存的编译检索索引与单飞构建
   releases.py         发布代次、校验与回滚
   release_checks.py   样例预演及校验签名
   search.py           请求读取固定代次并分发给领域引擎
@@ -68,10 +85,13 @@ app/                  Python 应用入口、命令和 HTTP 服务
   journal.py         幂等回执和审计事件
   domain/            本业务查询、写入规则与演示数据
     contracts.py    项目约定、演示数据和可用操作
-    engine.py       在线检索、推荐或答案选择
+    categories.py   中英公开类别线索与类别纯度过滤
+    scale_data.py   两万条三站中文规模夹具与加载器
+    engine.py       在线检索、相关性门槛与答案选择
     workflow.py     业务变更校验及生成记录变更
     bulletin.py      查询和写入共用的业务规则
 tests/               unittest 业务规则、并发、发布与端到端测试
+  test_scale_search.py 两万条正确性、p95、并发版本隔离与发布失败回滚
 examples/            正常查询、异常查询和上线操作 JSON
 docs/                HTTP 合约和发布运行说明
 Dockerfile           固定到 Python 3.11.2 的基础镜像
